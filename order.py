@@ -10,6 +10,8 @@ class Order:
         self.data = data
         self.orders = data["orders"]
         self.reviews = data["order_reviews"]
+        self.order_items = data['order_items']
+        self.sellers = data['sellers']
 
 
     def get_wait_time(self):
@@ -66,3 +68,35 @@ class Order:
         reviews["dim_is_one_star"]  = (reviews["review_score"] == 1).astype(int)
 
         return reviews
+
+    def get_number_items(self):
+        """
+        Her sipariş için toplam ürün sayısını döndürür.
+        """
+        df = self.data["order_items"]
+
+        # order_id başına toplam ürün sayısı
+        number_items = (
+            df.groupby("order_id")["product_id"]
+              .count()
+              .reset_index()
+              .rename(columns={"product_id": "number_of_items"})
+        )
+
+        return number_items
+
+    def get_number_sellers(self):
+        """
+        Her sipariş için toplam satıcı sayısını döndürür.
+        """
+        df = self.data["order_items"]
+
+        # order_id başına toplam satıcı sayısı
+        number_sellers = (
+            df.groupby("order_id")["seller_id"]
+              .nunique()
+              .reset_index()
+              .rename(columns={"seller_id": "number_of_sellers"})
+        )
+
+        return number_sellers
