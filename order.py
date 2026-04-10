@@ -100,3 +100,42 @@ class Order:
         )
 
         return number_sellers
+
+
+    def get_price_and_freight(self):
+        """
+        Her sipariş için toplam ürün fiyatı ve toplam kargo ücretini döndürür.
+        """
+        df = self.data["order_items"]
+
+        price_freight = (
+            df.groupby("order_id")[["price", "freight_value"]]
+              .sum()
+              .reset_index()
+        )
+
+        return price_freight
+
+
+    def get_training_data(self):
+        """
+        Tüm sipariş özelliklerini tek bir DataFrame'de toplar.
+        """
+
+        # 1. Temel tablolar
+        wait_time = self.get_wait_time()
+        reviews = self.get_review_score()
+        number_items = self.get_number_items()
+        number_sellers = self.get_number_sellers()
+        price_freight = self.get_price_and_freight()
+
+        # 2. Merge işlemleri (hepsi order_id üzerinden)
+        df = wait_time.merge(reviews, on="order_id", how="left")
+        df = df.merge(number_items, on="order_id", how="left")
+        df = df.merge(number_sellers, on="order_id", how="left")
+        df = df.merge(price_freight, on="order_id", how="left")
+
+        # 3. NaN içeren satırları kaldır
+        df = df.dropna()
+
+        return df
