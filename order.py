@@ -1,141 +1,161 @@
 import pandas as pd
 import numpy as np
+from olist.utils import haversine_distance
+from olist.data import Olist
 
 
 class Order:
-    def __init__(self, data):
-        """
-        data: Olist().get_data() çıktısı (dict of DataFrames)
-        """
-        self.data = data
-        self.orders = data["orders"]
-        self.reviews = data["order_reviews"]
-        self.order_items = data['order_items']
-        self.sellers = data['sellers']
+    '''
+    DataFrames containing all orders as index,
+    and various properties of these orders as columns
+    '''
+    def __init__(self):
+        # Assign an attribute ".data" to all new instances of Order
+        self.data = Olist().get_data()
 
-
-    def get_wait_time(self):
+    def get_wait_time(self, is_delivered=True):
         """
         Returns a DataFrame with:
-        order_id, wait_time, expected_wait_time,
-        delay_vs_expected, order_status
+        [order_id, wait_time, expected_wait_time, delay_vs_expected, order_status]
+        and filters out non-delivered orders unless specified
         """
+        orders = self.data['orders'].copy()
 
-        orders = self.orders.copy()
+        if is_delivered:
+            orders = orders.query("order_status=='delivered'").copy()
 
-        # sadece delivered siparişler
-        orders = orders[orders["order_status"] == "delivered"]
+        orders['order_delivered_customer_date'] = pd.to_datetime(orders['order_delivered_customer_date'])
+        orders['order_estimated_delivery_date'] = pd.to_datetime(orders['order_estimated_delivery_date'])
+        orders['order_purchase_timestamp'] = pd.to_datetime(orders['order_purchase_timestamp'])
 
-        # tarih kolonlarını datetime'a çevir
-        date_cols = [
-            "order_purchase_timestamp",
-            "order_delivered_customer_date",
-            "order_estimated_delivery_date"
+        orders['delay_vs_expected'] = (
+            (orders['order_delivered_customer_date'] -
+             orders['order_estimated_delivery_date']) / np.timedelta64(24, 'h')
+        )
+
+        orders['delay_vs_expected'] = orders['delay_vs_expected'].apply(lambda x: x if x > 0 else 0)
+
+        orders['wait_time'] = (
+            (orders['order_delivered_customer_date'] -
+             orders['order_purchase_timestamp']) / np.timedelta64(24, 'h')
+        )
+
+        orders['expected_wait_time'] = (
+            (orders['order_estimated_delivery_date'] -
+             orders['order_purchase_timestamp']) / np.timedelta64(24, 'h')
+        )
+
+        return orders[
+            ['order_id', 'wait_time', 'expected_wait_time', 'delay_vs_expected', 'order_status']
         ]
 
-        for col in date_cols:
-            orders[col] = pd.to_datetime(orders[col])
-
-        # wait_time (gün cinsinden, ondalıklı)
-        orders["wait_time"] = (
-            orders["order_delivered_customer_date"]
-            - orders["order_purchase_timestamp"]
-        ) / np.timedelta64(1, "D")
-
-        # expected_wait_time
-        orders["expected_wait_time"] = (
-            orders["order_estimated_delivery_date"]
-            - orders["order_purchase_timestamp"]
-        ) / np.timedelta64(1, "D")
-
-        # delay_vs_expected (erken geldiyse 0)
-        orders["delay_vs_expected"] = (
-            orders["wait_time"] - orders["expected_wait_time"]
-        ).clip(lower=0)
-
-        return orders[[
-            "order_id",
-            "wait_time",
-            "expected_wait_time",
-            "delay_vs_expected",
-            "order_status"
-        ]]
-
     def get_review_score(self):
-        reviews = self.reviews[["order_id", "review_score"]].copy()
+        reviews = self.data['order_reviews'].copy()
 
-        reviews["dim_is_five_star"] = (reviews["review_score"] == 5).astype(int)
-        reviews["dim_is_one_star"]  = (reviews["review_score"] == 1).astype(int)
+        reviews['dim_is_five_star'] = reviews['review_score'].apply(lambda x: 1 if x == 5 else 0)
+        reviews['dim_is_one_star'] = reviews['review_score'].apply(lambda x: 1 if x == 1 else 0)
 
-        return reviews
+        return reviews[
+            ['order_id', 'dim_is_five_star', 'dim_is_one_star', 'review_score']
+        ]
 
     def get_number_items(self):
-        """
-        Her sipariş için toplam ürün sayısını döndürür.
-        """
-        df = self.data["order_items"]
-
-        # order_id başına toplam ürün sayısı
-        number_items = (
-            df.groupby("order_id")["product_id"]
-              .count()
-              .reset_index()
-              .rename(columns={"product_id": "number_of_items"})
+        items = (
+            self.data['order_items']
+            .groupby('order_id', as_index=False)
+            .agg({'order_item_id': 'count'})
         )
-
-        return number_items
+        items.columns = ['order_id', 'number_of_items']
+        return items
 
     def get_number_sellers(self):
-        """
-        Her sipariş için toplam satıcı sayısını döndürür.
-        """
-        df = self.data["order_items"]
-
-        # order_id başına toplam satıcı sayısı
-        number_sellers = (
-            df.groupby("order_id")["seller_id"]
-              .nunique()
-              .reset_index()
-              .rename(columns={"seller_id": "number_of_sellers"})
+        sellers = (
+            self.data['order_items']
+            .groupby('order_id')['seller_id']
+            .nunique()
+            .reset_index()
         )
-
-        return number_sellers
-
+        sellers.columns = ['order_id', 'number_of_sellers']
+        return sellers
 
     def get_price_and_freight(self):
-        """
-        Her sipariş için toplam ürün fiyatı ve toplam kargo ücretini döndürür.
-        """
-        df = self.data["order_items"]
-
-        price_freight = (
-            df.groupby("order_id")[["price", "freight_value"]]
-              .sum()
-              .reset_index()
+        return (
+            self.data['order_items']
+            .groupby('order_id', as_index=False)
+            .agg({'price': 'sum', 'freight_value': 'sum'})
         )
 
-        return price_freight
+    def get_distance_seller_customer(self):
+        data = self.data
 
+        orders = data['orders']
+        order_items = data['order_items']
+        sellers = data['sellers']
+        customers = data['customers']
 
-    def get_training_data(self):
-        """
-        Tüm sipariş özelliklerini tek bir DataFrame'de toplar.
-        """
+        geo = data['geolocation'].copy()
+        geo = geo.groupby('geolocation_zip_code_prefix', as_index=False).first()
 
-        # 1. Temel tablolar
-        wait_time = self.get_wait_time()
-        reviews = self.get_review_score()
-        number_items = self.get_number_items()
-        number_sellers = self.get_number_sellers()
-        price_freight = self.get_price_and_freight()
+        sellers_geo = sellers.merge(
+            geo,
+            how='left',
+            left_on='seller_zip_code_prefix',
+            right_on='geolocation_zip_code_prefix'
+        )
 
-        # 2. Merge işlemleri (hepsi order_id üzerinden)
-        df = wait_time.merge(reviews, on="order_id", how="left")
-        df = df.merge(number_items, on="order_id", how="left")
-        df = df.merge(number_sellers, on="order_id", how="left")
-        df = df.merge(price_freight, on="order_id", how="left")
+        customers_geo = customers.merge(
+            geo,
+            how='left',
+            left_on='customer_zip_code_prefix',
+            right_on='geolocation_zip_code_prefix'
+        )
 
-        # 3. NaN içeren satırları kaldır
-        df = df.dropna()
+        customers_sellers = (
+            customers
+            .merge(orders, on='customer_id')
+            .merge(order_items, on='order_id')
+            .merge(sellers, on='seller_id')
+            [['order_id', 'customer_id', 'customer_zip_code_prefix',
+              'seller_id', 'seller_zip_code_prefix']]
+        )
 
-        return df
+        matching_geo = (
+            customers_sellers
+            .merge(sellers_geo, on='seller_id')
+            .merge(customers_geo, on='customer_id', suffixes=('_seller', '_customer'))
+            .dropna()
+        )
+
+        matching_geo['distance_seller_customer'] = matching_geo.apply(
+            lambda row: haversine_distance(
+                row['geolocation_lng_seller'],
+                row['geolocation_lat_seller'],
+                row['geolocation_lng_customer'],
+                row['geolocation_lat_customer']
+            ),
+            axis=1
+        )
+
+        return (
+            matching_geo
+            .groupby('order_id', as_index=False)
+            .agg({'distance_seller_customer': 'mean'})
+        )
+
+    def get_training_data(self, is_delivered=True, with_distance_seller_customer=False):
+
+        training_set = (
+            self.get_wait_time(is_delivered)
+            .merge(self.get_review_score(), on='order_id')
+            .merge(self.get_number_items(), on='order_id')
+            .merge(self.get_number_sellers(), on='order_id')
+            .merge(self.get_price_and_freight(), on='order_id')
+        )
+
+        if with_distance_seller_customer:
+            training_set = training_set.merge(
+                self.get_distance_seller_customer(),
+                on='order_id'
+            )
+
+        return training_set.dropna()
